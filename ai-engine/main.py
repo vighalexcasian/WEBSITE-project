@@ -21,7 +21,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 raw_origins = os.getenv(
-    "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    "ALLOWED_ORIGINS",
+    "https://investment-tracker-iu9p.onrender.com,http://localhost:3000,http://127.0.0.1:3000",
 )
 allowed_origins = [
     origin.strip() for origin in raw_origins.split(",") if origin.strip()

@@ -35,6 +35,21 @@ The proxy preserves FastAPI JSON error details and logs the upstream URL, HTTP s
 
 The analysis service returns JSON containing `executive_summary` (Markdown text) and a `metrics` object with Sharpe ratio, historical 95% daily Value at Risk, beta relative to the S&P 500, and annualized volatility. These metrics use approximately one year of daily Yahoo Finance prices and gross market-value weights. Keep the Gemini API key in the FastAPI service environment, never in the browser or a `NEXT_PUBLIC_` variable.
 
+### Deploy the FastAPI service on Render
+
+Create a separate **Python** Web Service from this repository with:
+
+- **Root Directory:** `ai-engine`
+- **Build Command:** `pip install -r requirements.txt`
+- **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
+
+Set these environment variables on the Python service:
+
+- `GEMINI_API_KEY`: your Google AI Studio API key.
+- `ALLOWED_ORIGINS`: `https://investment-tracker-iu9p.onrender.com,http://localhost:3000,http://127.0.0.1:3000`
+
+Render supplies `PORT`; do not hardcode it. The FastAPI instance is `main:app` and its analysis endpoint is `POST /api/analyze` (health check: `GET /health`). On the separate **Next.js** Render service, set `RISK_ANALYSIS_API_URL` to the FastAPI service's own public base URL, such as `https://<your-fastapi-service>.onrender.com`, then redeploy the frontend. Do not set it to the frontend URL. CORS is configured for browser-originated calls; the Next.js server-to-server proxy itself does not depend on browser CORS.
+
 ## What works in this starter
 - Portfolio overview dashboard
 - Holdings derived from a transaction ledger

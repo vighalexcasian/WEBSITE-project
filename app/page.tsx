@@ -6,6 +6,7 @@ import { AuthForm } from '@/components/AuthForm';
 import { useAuth } from '@/components/AuthProvider';
 import { getSupabaseClient } from '@/lib/supabase';
 import { AiRiskReport } from '@/components/AiRiskReport';
+import { PortfolioCorrelation } from '@/components/PortfolioCorrelation';
 
 const colors = ['#8da9ff','#69d7a2','#d6a6ff','#ffc878','#ff8f9a','#80d9e9'];
 const EUR_USD_TICKER = 'EURUSD=X';
@@ -351,6 +352,14 @@ function PortfolioDashboard({ userId, userEmail }: { userId: string; userEmail: 
     const rate = currencyRates[currency];
     return typeof rate === 'number' && Number.isFinite(rate) ? amount * rate : null;
   }, [currencyRates]);
+  const correlationHoldings = useMemo(
+    () => portfolio.holdings.map((holding) => ({
+      ticker: holding.ticker,
+      marketValueUsd: convertToUSD(holding.marketValue, holding.currency),
+      side: holding.side,
+    })),
+    [portfolio.holdings, convertToUSD],
+  );
   const totalPortfolioMarketCost = useMemo(() => {
     let total = 0;
     for (const holding of portfolio.holdings) {
@@ -522,6 +531,19 @@ function PortfolioDashboard({ userId, userEmail }: { userId: string; userEmail: 
       .sort((a, b) => a.localeCompare(b))[0] ?? null,
     [deposits, portfolioHistory]
   );
+  const portfolioInceptionDate = useMemo(() => {
+    const todayKey = dateKey(new Date());
+    const dates = [
+      ...transactions.map((transaction) => transaction.date),
+      ...deposits.map((deposit) => deposit.date),
+      ...(portfolioStartDate ? [portfolioStartDate] : []),
+    ].map(dateKey).filter((date) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > todayKey) return false;
+      const parsedDate = new Date(`${date}T00:00:00.000Z`);
+      return Number.isFinite(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === date;
+    });
+    return dates.sort((a, b) => a.localeCompare(b))[0] ?? null;
+  }, [deposits, portfolioStartDate, transactions]);
   const visiblePerformanceSeries = useMemo(() => {
     const todayKey = dateKey(new Date());
     const cutoff = new Date();
@@ -1452,16 +1474,12 @@ const removePosition = async (ticker: string) => {
       {showDeposits&&<section className="panel table-panel" style={{marginTop:16}}><div className="table-head"><div><h2 className="panel-title">Deposits</h2><div className="panel-subtitle">Manual cash deposits by date and value</div></div></div><form className="deposit-form" onSubmit={addDeposit} style={{display:'flex',gap:10,alignItems:'end',padding:'12px 0 16px'}}><div className="field" style={{marginBottom:0,minWidth:140}}><label>Date</label><input type="date" required value={depositForm.date} onChange={e=>setDepositForm({...depositForm,date:e.target.value})}/></div><div className="field" style={{marginBottom:0,minWidth:160}}><label>Value</label><input type="number" min="0.01" step="0.01" required placeholder="2500.00" value={depositForm.value} onChange={e=>setDepositForm({...depositForm,value:e.target.value})}/></div><button className="button-primary" type="submit">＋ Add deposit</button></form><div className="table-scroll"><table><thead><tr><th>Date</th><th>Value</th><th>Action</th></tr></thead><tbody>{deposits.length ? deposits.map(d=> <tr key={d.id}><td>{d.date}</td><td>{money(d.value)}</td><td><button className="button-secondary" onClick={()=>removeDeposit(d.id)} type="button">Remove</button></td></tr>) : <tr><td colSpan={3} style={{textAlign:'center',color:'var(--muted)'}}>No deposits recorded.</td></tr>}</tbody></table></div></section>}
       <div className="footer-note">Transactions are saved to your authenticated Supabase account. Position prices are fetched from the quote API when available. Verify all market data and calculations before relying on them.</div>
       </> : <div className="risk-page">
-        <section className="risk-hero">
-          <div className="risk-hero-copy">
-            <span className="risk-kicker">PORTFOLIO HEALTH</span>
-            <h2>See what is driving your portfolio risk.</h2>
-            <p>Review position concentration and long/short exposure using your latest available portfolio data.</p>
-            <button className="button-primary" type="button" onClick={() => setActivePage('overview')}>View portfolio overview</button>
-          </div>
-          <div className="risk-hero-mark" aria-hidden="true"><span>◉</span><i/><i/><i/></div>
-        </section>
         <AiRiskReport holdings={portfolio.holdings} />
+        <PortfolioCorrelation
+          holdings={correlationHoldings}
+          portfolioReturnPercent={totalReturnPercent}
+          portfolioInceptionDate={portfolioInceptionDate}
+        />
         {portfolio.holdings.length === 0 ? (
           <section className="panel risk-empty-state">
             <div className="risk-empty-icon" aria-hidden="true">⌁</div>

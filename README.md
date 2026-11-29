@@ -35,6 +35,10 @@ The proxy preserves FastAPI JSON error details and logs the upstream URL, HTTP s
 
 The analysis service returns JSON containing `executive_summary` (Markdown text) and a `metrics` object with Sharpe ratio, historical 95% daily Value at Risk, beta relative to the S&P 500, and annualized volatility. These metrics use approximately one year of daily Yahoo Finance prices and gross market-value weights. Keep the Gemini API key in the FastAPI service environment, never in the browser or a `NEXT_PUBLIC_` variable.
 
+The Risk analytics page also requests pairwise correlations and portfolio metrics through the authenticated Next.js `/api/portfolio-correlations` proxy, which forwards active tickers, USD-converted market values, and position sides to FastAPI `POST /api/correlations`. That endpoint uses adjusted prices across the trailing two calendar years, takes the last available close in each Friday-ending week, and calculates Pearson correlation from weekly returns aligned on shared weeks. Each pair includes its overlapping return count; short or missing history is noted, and zero-variance pairs are returned as unavailable instead of as `NaN`.
+
+Portfolio weights are signed market values divided by total gross exposure, so the sum of absolute weights is 1 and short positions contribute negatively; short notional uses the app's recorded short-entry value. If any eligible USD market value is unavailable (or total value is zero), equal gross weights are used and displayed as the fallback. Expected annual return defaults to the weighted mean weekly return times 52; the per-asset annual return inputs can be overridden in the UI, which updates the portfolio expected return and Sharpe ratio. The dashboard's total portfolio return is current account P/L divided by recorded deposits (and is not annualized); its duration is counted in completed calendar months from the earliest transaction or deposit, falling back to the first active portfolio-history snapshot. Weekly covariance uses pairwise-aligned returns and `Cov(i,j) = correlation(i,j) × std(i) × std(j)`; annualized volatility is weekly portfolio volatility times `sqrt(52)`. Expected Sharpe uses a 4% risk-free rate: `(expected annual return - 0.04) / annualized volatility`. Betas use weekly returns against `^GSPC`, with `SPY` as a fallback benchmark. Assets without usable history are excluded from weighted metrics and weights are renormalized across the priced assets.
+
 ### Deploy the FastAPI service on Render
 
 Create a separate **Python** Web Service from this repository with:
@@ -48,7 +52,7 @@ Set these environment variables on the Python service:
 - `GEMINI_API_KEY`: your Google AI Studio API key.
 - `ALLOWED_ORIGINS`: `https://investment-tracker-iu9p.onrender.com,http://localhost:3000,http://127.0.0.1:3000`
 
-Render supplies `PORT`; do not hardcode it. The FastAPI instance is `main:app` and its analysis endpoint is `POST /api/analyze` (health check: `GET /health`). On the separate **Next.js** Render service, set `RISK_ANALYSIS_API_URL` to the FastAPI service's own public base URL, such as `https://<your-fastapi-service>.onrender.com`, then redeploy the frontend. Do not set it to the frontend URL. CORS is configured for browser-originated calls; the Next.js server-to-server proxy itself does not depend on browser CORS.
+Render supplies `PORT`; do not hardcode it. The FastAPI instance is `main:app`; it exposes `POST /api/analyze` and `POST /api/correlations` (health check: `GET /health`). On the separate **Next.js** Render service, set `RISK_ANALYSIS_API_URL` to the FastAPI service's own public base URL, such as `https://<your-fastapi-service>.onrender.com`, then redeploy the frontend. Do not set it to the frontend URL. CORS is configured for browser-originated calls; the Next.js server-to-server proxy itself does not depend on browser CORS.
 
 ## What works in this starter
 - Portfolio overview dashboard

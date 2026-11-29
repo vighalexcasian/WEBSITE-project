@@ -6,7 +6,6 @@ from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
-import requests
 import yfinance as yf
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -56,20 +55,12 @@ class AnalysisRequest(BaseModel):
 
 def _close_prices(symbols: list[str]) -> pd.DataFrame:
     try:
-        session = requests.Session()
-        session.headers["User-Agent"] = (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/120.0.0.0 Safari/537.36"
-        )
-
         history = yf.download(
             tickers=symbols,
             period="1y",
             auto_adjust=True,
             progress=False,
             threads=True,
-            session=session,
         )
     except Exception as error:
         logger.exception("Historical market data request failed.")

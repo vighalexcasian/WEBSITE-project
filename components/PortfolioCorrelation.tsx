@@ -1,6 +1,17 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { getSupabaseClient } from '@/lib/supabase';
 
 type CorrelationPair = {
@@ -44,6 +55,30 @@ type PortfolioMetrics = {
   weightingMethod: 'market_value_gross' | 'equal_gross' | 'unavailable';
   assets: PortfolioAssetMetric[];
   notes: string[];
+};
+
+type PortfolioRiskSnapshot = {
+  date: string;
+  marketCost: number;
+  totalPL: number;
+  uninvestedCash: number;
+};
+
+type PortfolioDeposit = {
+  date: string;
+  value: number;
+};
+
+type BenchmarkObservation = {
+  date: string;
+  value: number;
+};
+
+type RealizedRiskMetrics = {
+  weeklyVolatility: number | null;
+  beta: number | null;
+  sampleCount: number;
+  betaSampleCount: number;
 };
 
 export type CorrelationHolding = {
@@ -180,6 +215,18 @@ const parseCorrelationData = (value: unknown): CorrelationData | null => {
 const pairKey = (tickerA: string, tickerB: string) =>
   [tickerA, tickerB].sort().join('\u0000');
 
+const calculateExpectedAnnualReturn = (
+  metrics: PortfolioMetrics,
+  overrides: Record<string, number>,
+) => metrics.assets.length > 0
+  ? metrics.assets.reduce(
+    (total, asset) => total + asset.weight * (
+      overrides[asset.ticker] ?? asset.expectedAnnualReturn
+    ),
+    0,
+  )
+  : metrics.expectedAnnualReturn;
+
 const correlationColor = (value: number | null) => {
   if (value === null) return 'unavailable';
   if (value < 0) return 'negative';
@@ -195,6 +242,492 @@ const formatPercent = (value: number | null, digits = 2) =>
 
 const formatRatio = (value: number | null) =>
   value === null ? '—' : value.toFixed(2);
+
+const INITIAL_PORTFOLIO_VALUE = 1000;
+const PORTFOLIO_VALUE_SIMULATION_COUNT = 10_000;
+const PORTFOLIO_VALUE_SIMULATION_BINS = 32;
+
+type PortfolioValueRiskBin = {
+  index: string;
+  count: number;
+  lowerValue: number;
+  upperValue: number;
+};
+
+type PortfolioValueRiskSimulation = {
+  percentileValue: number;
+  conditionalValue: number;
+  negativeReturnCount: number;
+  negativeReturnProbability: number;
+  averageExpectedLoss: number | null;
+  conditionalEventProbability: number;
+  percentileBinIndex: number;
+  bins: PortfolioValueRiskBin[];
+};
+
+const formatUsd = (value: number, fractionDigits = 0) =>
+  new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  }).format(value);
+
+const formatPortfolioChangePercent = (portfolioValue: number) => {
+  const change = (portfolioValue - INITIAL_PORTFOLIO_VALUE) / INITIAL_PORTFOLIO_VALUE;
+  const sign = change > 0 ? '+' : change < 0 ? '−' : '';
+  return `${sign}${formatPercent(Math.abs(change))}`;
+};
+
+const formatPortfolioChange = (portfolioValue: number) => {
+  const change = (portfolioValue - INITIAL_PORTFOLIO_VALUE) / INITIAL_PORTFOLIO_VALUE;
+  const label = change < 0 ? 'loss' : change > 0 ? 'gain' : 'change';
+  return `${formatPortfolioChangePercent(portfolioValue)} ${label}`;
+};
+
+const applyLossProbability = (
+  eventProbability: number,
+  outcomeValue: number,
+  negativeReturnProbability: number,
+) => outcomeValue < INITIAL_PORTFOLIO_VALUE
+  ? eventProbability * negativeReturnProbability
+  : eventProbability;
+
+function PortfolioValueRiskCursor({
+  x,
+  y,
+  width,
+  height,
+  className,
+}: {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  className?: string;
+}) {
+  if (x === undefined || y === undefined || height === undefined) return null;
+  const cursorX = x + (width ?? 0) / 2;
+  return (
+    <line
+      x1={cursorX}
+      y1={y}
+      x2={cursorX}
+      y2={y + height}
+      stroke="#f8fafc"
+      strokeWidth={1.5}
+      pointerEvents="none"
+      className={className}
+    />
+  );
+}
+
+const simulatePortfolioValueRisk = (
+  expectedAnnualReturn: number | null,
+  expectedAnnualVolatility: number | null,
+): PortfolioValueRiskSimulation | null => {
+  if (
+    expectedAnnualReturn === null ||
+    expectedAnnualVolatility === null ||
+    !Number.isFinite(expectedAnnualReturn) ||
+    !Number.isFinite(expectedAnnualVolatility) ||
+    expectedAnnualVolatility < 0
+  ) return null;
+
+  let randomState = (
+    Math.round(Math.abs(expectedAnnualReturn) * 1_000_000) ^
+    Math.round(expectedAnnualVolatility * 1_000_000) ^
+    0x6d2b79f5
+  ) >>> 0;
+  const random = () => {
+    randomState = (1664525 * randomState + 1013904223) % 4_294_967_296;
+    return randomState / 4_294_967_296;
+  };
+  const outcomes: number[] = [];
+  while (outcomes.length < PORTFOLIO_VALUE_SIMULATION_COUNT) {
+    const firstUniform = Math.max(random(), Number.EPSILON);
+    const secondUniform = random();
+    const radius = Math.sqrt(-2 * Math.log(firstUniform));
+    const firstZ = radius * Math.cos(2 * Math.PI * secondUniform);
+    const secondZ = radius * Math.sin(2 * Math.PI * secondUniform);
+    outcomes.push(
+      INITIAL_PORTFOLIO_VALUE * (1 + expectedAnnualReturn + expectedAnnualVolatility * firstZ),
+    );
+    if (outcomes.length < PORTFOLIO_VALUE_SIMULATION_COUNT) {
+      outcomes.push(
+        INITIAL_PORTFOLIO_VALUE * (1 + expectedAnnualReturn + expectedAnnualVolatility * secondZ),
+      );
+    }
+  }
+  if (!outcomes.every(Number.isFinite)) return null;
+
+  outcomes.sort((a, b) => a - b);
+  const percentileRank = 0.05 * (outcomes.length - 1);
+  const lowerIndex = Math.floor(percentileRank);
+  const upperIndex = Math.ceil(percentileRank);
+  const percentileValue = outcomes[lowerIndex] +
+    (outcomes[upperIndex] - outcomes[lowerIndex]) * (percentileRank - lowerIndex);
+  const tailCount = Math.ceil(outcomes.length * 0.05);
+  const conditionalValue = outcomes.slice(0, tailCount).reduce((sum, value) => sum + value, 0) /
+    tailCount;
+  const negativeOutcomes = outcomes.filter(
+    (outcome) => outcome < INITIAL_PORTFOLIO_VALUE,
+  );
+  const negativeReturnCount = negativeOutcomes.length;
+  const negativeReturnProbability = negativeReturnCount / outcomes.length;
+  const averageExpectedLoss = negativeReturnCount === 0
+    ? null
+    : negativeOutcomes.reduce(
+      (sum, outcome) => sum + (outcome - INITIAL_PORTFOLIO_VALUE) / INITIAL_PORTFOLIO_VALUE,
+      0,
+    ) / negativeReturnCount;
+  const minimum = outcomes[0];
+  const maximum = outcomes[outcomes.length - 1];
+
+  if (minimum === maximum) {
+    return {
+      percentileValue,
+      conditionalValue,
+      negativeReturnCount,
+      negativeReturnProbability,
+      averageExpectedLoss,
+      conditionalEventProbability: applyLossProbability(
+        tailCount / outcomes.length,
+        conditionalValue,
+        negativeReturnProbability,
+      ),
+      percentileBinIndex: 0,
+      bins: [{
+        index: '0',
+        count: outcomes.length,
+        lowerValue: minimum,
+        upperValue: maximum,
+      }],
+    };
+  }
+
+  const binWidth = (maximum - minimum) / PORTFOLIO_VALUE_SIMULATION_BINS;
+  const counts = Array.from({ length: PORTFOLIO_VALUE_SIMULATION_BINS }, () => 0);
+  for (const outcome of outcomes) {
+    const binIndex = Math.min(
+      PORTFOLIO_VALUE_SIMULATION_BINS - 1,
+      Math.floor((outcome - minimum) / binWidth),
+    );
+    counts[binIndex] += 1;
+  }
+  const bins = counts.map((count, index) => ({
+    index: String(index),
+    count,
+    lowerValue: minimum + index * binWidth,
+    upperValue: index === PORTFOLIO_VALUE_SIMULATION_BINS - 1
+      ? maximum
+      : minimum + (index + 1) * binWidth,
+  }));
+  const percentileBinIndex = Math.min(
+    PORTFOLIO_VALUE_SIMULATION_BINS - 1,
+    Math.floor((percentileValue - minimum) / binWidth),
+  );
+
+  return {
+    percentileValue,
+    conditionalValue,
+    negativeReturnCount,
+    negativeReturnProbability,
+    averageExpectedLoss,
+    conditionalEventProbability: applyLossProbability(
+      tailCount / outcomes.length,
+      conditionalValue,
+      negativeReturnProbability,
+    ),
+    percentileBinIndex,
+    bins,
+  };
+};
+
+function PortfolioValueRisk({
+  expectedAnnualReturn,
+  expectedAnnualVolatility,
+  status,
+}: {
+  expectedAnnualReturn: number | null;
+  expectedAnnualVolatility: number | null;
+  status: ComponentState['status'];
+}) {
+  const simulation = useMemo(
+    () => simulatePortfolioValueRisk(expectedAnnualReturn, expectedAnnualVolatility),
+    [expectedAnnualReturn, expectedAnnualVolatility],
+  );
+
+  if (status !== 'success') {
+    const message = status === 'loading'
+      ? 'Loading expected return and volatility for the simulation.'
+      : status === 'error'
+        ? 'Portfolio value risk is unavailable until portfolio analytics load.'
+        : 'Add active holdings to calculate portfolio value risk.';
+    return <p className="portfolio-value-risk-message">{message}</p>;
+  }
+
+  if (!simulation) {
+    return (
+      <p className="portfolio-value-risk-message">
+        Expected annual return and volatility are required to simulate portfolio value risk.
+      </p>
+    );
+  }
+
+  return (
+    <div className="portfolio-value-risk-content">
+      <div className="portfolio-value-risk-summaries">
+        <div className="portfolio-analytics-metric portfolio-value-risk-summary">
+          <span>VaR</span>
+          <strong>{formatPortfolioChange(simulation.percentileValue)}</strong>
+        </div>
+        <div className="portfolio-analytics-metric portfolio-value-risk-summary">
+          <span title="Average ending value among the lowest 5% of simulated outcomes.">C-VaR</span>
+          <strong>{formatPortfolioChange(simulation.conditionalValue)}</strong>
+          <small>
+            Estimated event probability: {formatPercent(simulation.conditionalEventProbability)}
+          </small>
+        </div>
+        <div className="portfolio-analytics-metric portfolio-value-risk-summary">
+          <span>Average Expected Loss</span>
+          <strong>{formatPercent(simulation.averageExpectedLoss)}</strong>
+        </div>
+        <div className="portfolio-analytics-metric portfolio-value-risk-summary">
+          <span>Probability of a Negative return</span>
+          <strong>{formatPercent(simulation.negativeReturnProbability)}</strong>
+          <small>
+            {simulation.negativeReturnCount.toLocaleString('en-US')} of 10,000 outcomes below $1,000
+          </small>
+        </div>
+      </div>
+      <div className="portfolio-value-risk-chart">
+        <div className="portfolio-value-risk-chart-heading">
+          <span>10,000 simulated one-year ending portfolio values</span>
+          <span>
+            <i aria-hidden="true" />
+            5th percentile: {formatUsd(simulation.percentileValue, 2)}
+          </span>
+        </div>
+        <div className="portfolio-value-risk-chart-canvas" role="img" aria-label="Histogram of 10,000 simulated ending portfolio values in US dollars.">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={simulation.bins} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+              <CartesianGrid stroke="#252a35" strokeDasharray="3 5" vertical={false} />
+              <XAxis
+                dataKey="index"
+                interval={3}
+                tick={{ fill: '#788397', fontSize: 10 }}
+                tickFormatter={(value: string) =>
+                  formatUsd(simulation.bins[Number(value)]?.lowerValue ?? 0)
+                }
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                allowDecimals={false}
+                tick={{ fill: '#788397', fontSize: 10 }}
+                tickFormatter={(value) => Number(value).toLocaleString('en-US')}
+                axisLine={false}
+                tickLine={false}
+                width={48}
+              />
+              <Tooltip
+                cursor={<PortfolioValueRiskCursor />}
+                contentStyle={{
+                  background: '#171b25',
+                  border: '1px solid #303746',
+                  borderRadius: 9,
+                  fontSize: 12,
+                  color: '#fff',
+                }}
+                labelFormatter={(value) => {
+                  const bin = simulation.bins[Number(value)];
+                  return bin
+                    ? `${formatUsd(bin.lowerValue, 2)} – ${formatUsd(bin.upperValue, 2)} · ${formatPortfolioChangePercent(bin.lowerValue)}–${formatPortfolioChangePercent(bin.upperValue)} change from $1,000`
+                    : 'Portfolio value';
+                }}
+                formatter={(value) => [Number(value).toLocaleString('en-US'), 'Outcomes']}
+              />
+              <ReferenceLine
+                x={String(simulation.percentileBinIndex)}
+                stroke="#ff7e86"
+                strokeDasharray="4 4"
+              />
+              <Bar dataKey="count" name="Outcomes" maxBarSize={28} radius={[3, 3, 0, 0]}>
+                {simulation.bins.map((bin, index) => (
+                  <Cell
+                    key={bin.index}
+                    fill={index <= simulation.percentileBinIndex ? '#f79678' : '#8da9ff'}
+                  />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const calculateMarginalRiskContributions = (
+  assets: PortfolioAssetMetric[],
+  correlations: CorrelationPair[],
+  expectedAnnualVolatility: number | null,
+) => {
+  const correlationByPair = new Map(
+    correlations.map((pair) => [pairKey(pair.tickerA, pair.tickerB), pair.correlation] as const),
+  );
+
+  return new Map(assets.map((asset) => {
+    if (
+      expectedAnnualVolatility === null ||
+      expectedAnnualVolatility <= 0 ||
+      asset.weeklyVolatility === null
+    ) return [asset.ticker, null] as const;
+
+    let weightedAnnualCovariance = 0;
+    for (const otherAsset of assets) {
+      if (otherAsset.weeklyVolatility === null) return [asset.ticker, null] as const;
+      const correlation = asset.ticker === otherAsset.ticker
+        ? 1
+        : correlationByPair.get(pairKey(asset.ticker, otherAsset.ticker));
+      if (correlation === undefined || correlation === null) {
+        return [asset.ticker, null] as const;
+      }
+
+      weightedAnnualCovariance +=
+        correlation *
+        asset.weeklyVolatility *
+        otherAsset.weeklyVolatility *
+        52 *
+        otherAsset.weight;
+    }
+
+    return [asset.ticker, weightedAnnualCovariance / expectedAnnualVolatility] as const;
+  }));
+};
+
+const calculateRealizedRisk = (
+  history: PortfolioRiskSnapshot[],
+  deposits: PortfolioDeposit[],
+  benchmarkHistory: BenchmarkObservation[],
+  inceptionDate: string | null,
+): RealizedRiskMetrics => {
+  const today = new Date().toISOString().slice(0, 10);
+  const snapshots = history
+    .filter((point) =>
+      point.date <= today &&
+      (!inceptionDate || point.date >= inceptionDate) &&
+      [point.marketCost, point.totalPL, point.uninvestedCash].every(Number.isFinite)
+    )
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const weeklySnapshots = new Map<string, PortfolioRiskSnapshot>();
+  for (const snapshot of snapshots) {
+    const snapshotDate = new Date(`${snapshot.date}T00:00:00.000Z`);
+    if (!Number.isFinite(snapshotDate.getTime())) continue;
+    const mondayOffset = (snapshotDate.getUTCDay() + 6) % 7;
+    snapshotDate.setUTCDate(snapshotDate.getUTCDate() - mondayOffset);
+    const weekStart = snapshotDate.toISOString().slice(0, 10);
+    weeklySnapshots.set(weekStart, snapshot);
+  }
+  const weeklyPoints = [...weeklySnapshots.entries()]
+    .sort(([dateA], [dateB]) => dateA.localeCompare(dateB));
+  const benchmark = benchmarkHistory
+    .filter((point) => point.date <= today && Number.isFinite(point.value) && point.value > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const closeAtOrBefore = (date: string) => {
+    let low = 0;
+    let high = benchmark.length - 1;
+    let result: number | null = null;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      if (benchmark[middle].date <= date) {
+        result = benchmark[middle].value;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return result;
+  };
+  const investedCapitalAt = (date: string, snapshot: PortfolioRiskSnapshot) => {
+    const depositedCapital = deposits.reduce(
+      (total, deposit) => deposit.date <= date && deposit.date <= today
+        ? total + deposit.value
+        : total,
+      0,
+    );
+    return depositedCapital > 0
+      ? depositedCapital
+      : snapshot.marketCost + snapshot.uninvestedCash;
+  };
+
+  const portfolioReturns: number[] = [];
+  const alignedPortfolioReturns: number[] = [];
+  const alignedBenchmarkReturns: number[] = [];
+  for (let index = 1; index < weeklyPoints.length; index += 1) {
+    const [previousWeek, previous] = weeklyPoints[index - 1];
+    const [currentWeek, current] = weeklyPoints[index];
+    const previousWeekTime = new Date(`${previousWeek}T00:00:00.000Z`).getTime();
+    const currentWeekTime = new Date(`${currentWeek}T00:00:00.000Z`).getTime();
+    if (currentWeekTime - previousWeekTime !== 7 * 86_400_000) continue;
+    const capital = investedCapitalAt(previous.date, previous);
+    if (!Number.isFinite(capital) || capital <= 0) continue;
+
+    const portfolioReturn = (current.totalPL - previous.totalPL) / capital;
+    if (!Number.isFinite(portfolioReturn)) continue;
+    portfolioReturns.push(portfolioReturn);
+
+    const previousBenchmark = closeAtOrBefore(previous.date);
+    const currentBenchmark = closeAtOrBefore(current.date);
+    if (previousBenchmark === null || currentBenchmark === null) continue;
+    const benchmarkReturn = currentBenchmark / previousBenchmark - 1;
+    if (!Number.isFinite(benchmarkReturn)) continue;
+    alignedPortfolioReturns.push(portfolioReturn);
+    alignedBenchmarkReturns.push(benchmarkReturn);
+  }
+
+  const sampleVariance = (values: number[]) => {
+    if (values.length < 2) return null;
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
+      (values.length - 1);
+    return Number.isFinite(variance) && variance >= 0 ? variance : null;
+  };
+  const weeklyVariance = sampleVariance(portfolioReturns);
+  const weeklyVolatility = weeklyVariance === null ? null : Math.sqrt(weeklyVariance);
+
+  let beta: number | null = null;
+  if (alignedPortfolioReturns.length >= 2) {
+    const portfolioMean = alignedPortfolioReturns.reduce((sum, value) => sum + value, 0) /
+      alignedPortfolioReturns.length;
+    const benchmarkMean = alignedBenchmarkReturns.reduce((sum, value) => sum + value, 0) /
+      alignedBenchmarkReturns.length;
+    const covariance = alignedPortfolioReturns.reduce(
+      (sum, value, index) =>
+        sum + (value - portfolioMean) * (alignedBenchmarkReturns[index] - benchmarkMean),
+      0,
+    );
+    const benchmarkVariance = alignedBenchmarkReturns.reduce(
+      (sum, value) => sum + (value - benchmarkMean) ** 2,
+      0,
+    );
+    if (benchmarkVariance > 0) {
+      const estimatedBeta = covariance / benchmarkVariance;
+      if (Number.isFinite(estimatedBeta)) beta = estimatedBeta;
+    }
+  }
+
+  return {
+    weeklyVolatility: weeklyVolatility !== null && Number.isFinite(weeklyVolatility)
+      ? weeklyVolatility
+      : null,
+    beta,
+    sampleCount: portfolioReturns.length,
+    betaSampleCount: alignedPortfolioReturns.length,
+  };
+};
 
 const completedMonthsSince = (date: string | null) => {
   if (!date) return null;
@@ -215,43 +748,51 @@ const completedMonthsSince = (date: string | null) => {
 
 function PortfolioAnalytics({
   metrics,
+  correlations,
   windowStart,
   windowEnd,
   portfolioReturnPercent = null,
   portfolioInceptionDate = null,
+  realizedRisk,
   annualReturnOverrides,
   annualReturnDrafts,
   onAnnualReturnChange,
   onAnnualReturnBlur,
+  onResetExpectedReturns,
 }: {
   metrics: PortfolioMetrics;
+  correlations: CorrelationPair[];
   windowStart: string;
   windowEnd: string;
   portfolioReturnPercent: number | null;
   portfolioInceptionDate: string | null;
+  realizedRisk: RealizedRiskMetrics;
   annualReturnOverrides: Record<string, number>;
   annualReturnDrafts: Record<string, string>;
   onAnnualReturnChange: (ticker: string, value: string) => void;
   onAnnualReturnBlur: (ticker: string) => void;
+  onResetExpectedReturns: () => void;
 }) {
   const weightingLabel = metrics.weightingMethod === 'market_value_gross'
     ? 'USD market-value weights'
     : metrics.weightingMethod === 'equal_gross'
       ? 'Equal gross weights (market values unavailable)'
       : 'Weights unavailable';
-  const expectedAnnualReturn = metrics.assets.length > 0
-    ? metrics.assets.reduce(
-      (total, asset) => total + asset.weight * (
-        annualReturnOverrides[asset.ticker] ?? asset.expectedAnnualReturn
-      ),
-      0,
-    )
-    : metrics.expectedAnnualReturn;
+  const expectedAnnualReturn = calculateExpectedAnnualReturn(metrics, annualReturnOverrides);
   const expectedSharpeRatio = expectedAnnualReturn !== null &&
       metrics.expectedAnnualVolatility !== null &&
       metrics.expectedAnnualVolatility > 0
     ? (expectedAnnualReturn - metrics.riskFreeRate) / metrics.expectedAnnualVolatility
     : null;
+  const expectedGeometricReturn = expectedAnnualReturn !== null &&
+      metrics.expectedAnnualVolatility !== null
+    ? expectedAnnualReturn - (metrics.expectedAnnualVolatility ** 2) / 2
+    : null;
+  const marginalRiskContributions = calculateMarginalRiskContributions(
+    metrics.assets,
+    correlations,
+    metrics.expectedAnnualVolatility,
+  );
   const monthsSinceInception = completedMonthsSince(portfolioInceptionDate);
   const portfolioReturnValue = typeof portfolioReturnPercent === 'number' &&
       Number.isFinite(portfolioReturnPercent)
@@ -260,26 +801,36 @@ function PortfolioAnalytics({
   const inceptionDuration = monthsSinceInception === null
     ? 'Portfolio inception date unavailable'
     : `${monthsSinceInception} completed months since ${portfolioInceptionDate}`;
-  const cards = [
+  const elapsedDays = portfolioInceptionDate
+    ? Math.max(
+      0,
+      (Date.now() - new Date(`${portfolioInceptionDate}T00:00:00.000Z`).getTime()) /
+        86_400_000,
+    )
+    : 0;
+  const cumulativeReturn = portfolioReturnPercent === null
+    ? null
+    : portfolioReturnPercent / 100;
+  const annualizedRealizedReturn = cumulativeReturn !== null &&
+      cumulativeReturn > -1 &&
+      elapsedDays > 0
+    ? (1 + cumulativeReturn) ** (365.25 / elapsedDays) - 1
+    : null;
+  const realizedSharpe = annualizedRealizedReturn !== null &&
+      realizedRisk.weeklyVolatility !== null &&
+      realizedRisk.weeklyVolatility > 0
+    ? (annualizedRealizedReturn - metrics.riskFreeRate) /
+      (realizedRisk.weeklyVolatility * Math.sqrt(52))
+    : null;
+  const realizedVolatilityDetail = realizedRisk.sampleCount >= 2
+    ? `${realizedRisk.sampleCount} weekly returns · ${inceptionDuration}`
+    : `Insufficient saved history · ${inceptionDuration}`;
+  const realizedAnnualizedVolatility = realizedRisk.weeklyVolatility === null
+    ? null
+    : realizedRisk.weeklyVolatility * Math.sqrt(52);
+  const expectedCards = [
     {
-      label: 'Expected annual return',
-      value: formatPercent(expectedAnnualReturn),
-      detail: 'Weighted asset returns; editable below',
-    },
-    {
-      label: 'Total portfolio return',
-      value: portfolioReturnValue,
-      detail: portfolioReturnValue === '—'
-        ? `${inceptionDuration} · total return unavailable from current account data`
-        : inceptionDuration,
-    },
-    {
-      label: 'Expected weekly volatility',
-      value: formatPercent(metrics.expectedWeeklyVolatility),
-      detail: '√(wᵀΣweeklyw)',
-    },
-    {
-      label: 'Annualized volatility',
+      label: 'Expected annualized volatility',
       value: formatPercent(metrics.expectedAnnualVolatility),
       detail: 'Weekly volatility × √52',
     },
@@ -292,6 +843,30 @@ function PortfolioAnalytics({
       label: 'Expected portfolio beta',
       value: formatRatio(metrics.expectedBeta),
       detail: `Weighted to ${metrics.benchmark ?? 'unavailable benchmark'}`,
+    },
+  ];
+  const realizedCards = [
+    {
+      label: 'Realized return',
+      value: portfolioReturnValue,
+      detail: portfolioReturnValue === '—'
+        ? `${inceptionDuration} · total return unavailable from current account data`
+        : inceptionDuration,
+    },
+    {
+      label: 'Realized annualized volatility',
+      value: formatPercent(realizedAnnualizedVolatility),
+      detail: `${realizedVolatilityDetail} · weekly volatility × √52`,
+    },
+    {
+      label: 'Realized Sharpe',
+      value: formatRatio(realizedSharpe),
+      detail: `Annualized inception return less ${(metrics.riskFreeRate * 100).toFixed(2)}% risk-free rate`,
+    },
+    {
+      label: 'Realized Beta',
+      value: formatRatio(realizedRisk.beta),
+      detail: `${realizedRisk.betaSampleCount} aligned intervals vs S&P 500`,
     },
   ];
 
@@ -309,18 +884,51 @@ function PortfolioAnalytics({
       </div>
 
       <div className="portfolio-analytics-grid">
-        {cards.map((card) => (
-          <div className="portfolio-analytics-metric" key={card.label}>
-            <span>{card.label}</span>
-            <strong>{card.value}</strong>
-            <small>{card.detail}</small>
+        {[
+          { title: 'Expected', cards: expectedCards },
+          { title: 'Realized', cards: realizedCards },
+        ].map((column) => (
+          <div className="portfolio-analytics-column" key={column.title}>
+            <h4>{column.title}</h4>
+            <div className="portfolio-analytics-column-cards">
+              {column.title === 'Expected' && (
+                <div className="portfolio-analytics-metric portfolio-analytics-return-pair">
+                  <div className="portfolio-analytics-return-item">
+                    <span>Expected annual return</span>
+                    <strong>{formatPercent(expectedAnnualReturn)}</strong>
+                    <small>Weighted asset returns; editable below</small>
+                  </div>
+                  <div className="portfolio-analytics-return-item">
+                    <span>Expected geometric return</span>
+                    <strong>{formatPercent(expectedGeometricReturn)}</strong>
+                    <small>Expected return − (annualized volatility² ÷ 2)</small>
+                  </div>
+                </div>
+              )}
+              {column.cards.map((card) => (
+                <div className="portfolio-analytics-metric" key={card.label}>
+                  <span>{card.label}</span>
+                  <strong>{card.value}</strong>
+                  <small>{card.detail}</small>
+                </div>
+              ))}
+            </div>
           </div>
         ))}
       </div>
 
       {metrics.assets.length > 0 && (
         <div className="portfolio-analytics-assets">
-          <h4>Asset weights and inputs</h4>
+          <div className="portfolio-analytics-assets-heading">
+            <h4>Asset weights and inputs</h4>
+            <button
+              className="button-secondary portfolio-analytics-reset-button"
+              type="button"
+              onClick={onResetExpectedReturns}
+            >
+              Reset expected return
+            </button>
+          </div>
           <p className="portfolio-analytics-edit-hint">
             Annual returns are calculated by default. Edit a percentage to update expected portfolio return and Sharpe.
           </p>
@@ -333,44 +941,66 @@ function PortfolioAnalytics({
                   <th scope="col">Signed weight</th>
                   <th scope="col">Expected annual return (%)</th>
                   <th scope="col">Asset beta</th>
+                  <th
+                    scope="col"
+                    title="Annualized sum of each asset's covariance with this asset, weighted by portfolio weights, divided by annualized expected portfolio volatility."
+                  >
+                    Marginal Risk Contribution
+                  </th>
+                  <th
+                    scope="col"
+                    title="Marginal risk contribution multiplied by the asset's signed portfolio weight."
+                  >
+                    Component Risk Contribution
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {metrics.assets.map((asset) => (
-                  <tr key={asset.ticker}>
-                    <th scope="row">{asset.ticker}</th>
-                    <td>{asset.side}</td>
-                    <td className={asset.weight < 0 ? 'negative-weight' : ''}>
-                      {formatPercent(asset.weight, 1)}
-                    </td>
-                    <td className="editable-annual-return">
-                      <input
-                        aria-label={`Expected annual return for ${asset.ticker} (%)`}
-                        title="Calculated by default; edit to override this asset's annual return."
-                        type="number"
-                        step="0.01"
-                        value={annualReturnDrafts[asset.ticker] ?? (
-                          (annualReturnOverrides[asset.ticker] ?? asset.expectedAnnualReturn) * 100
-                        ).toFixed(2)}
-                        onChange={(event) => onAnnualReturnChange(asset.ticker, event.target.value)}
-                        onBlur={() => onAnnualReturnBlur(asset.ticker)}
-                      />
-                    </td>
-                    <td>{formatRatio(asset.beta)}</td>
-                  </tr>
-                ))}
+                {metrics.assets.map((asset) => {
+                  const marginalRiskContribution =
+                    marginalRiskContributions.get(asset.ticker) ?? null;
+                  return (
+                    <tr key={asset.ticker}>
+                      <th scope="row">{asset.ticker}</th>
+                      <td>{asset.side}</td>
+                      <td className={asset.weight < 0 ? 'negative-weight' : ''}>
+                        {formatPercent(asset.weight, 1)}
+                      </td>
+                      <td className="editable-annual-return">
+                        <input
+                          aria-label={`Expected annual return for ${asset.ticker} (%)`}
+                          title="Calculated by default; edit to override this asset's annual return."
+                          type="number"
+                          step="0.01"
+                          value={annualReturnDrafts[asset.ticker] ?? (
+                            (annualReturnOverrides[asset.ticker] ?? asset.expectedAnnualReturn) * 100
+                          ).toFixed(2)}
+                          onChange={(event) => onAnnualReturnChange(asset.ticker, event.target.value)}
+                          onBlur={() => onAnnualReturnBlur(asset.ticker)}
+                        />
+                      </td>
+                      <td>{formatRatio(asset.beta)}</td>
+                      <td
+                        title="Σ annualized Cov(asset, j) × weight_j ÷ annualized expected portfolio volatility"
+                      >
+                        {formatPercent(marginalRiskContribution)}
+                      </td>
+                      <td title="Marginal risk contribution × signed asset weight">
+                        {formatPercent(
+                          marginalRiskContribution === null
+                            ? null
+                            : marginalRiskContribution * asset.weight,
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
-      <p className="portfolio-analytics-formulas">
-        Expected return: E(Rp) = Σ wi × Ri (Ri defaults to mean weekly return × 52 and is editable above).
-        Total portfolio return uses current total P/L divided by recorded deposits; duration starts at the earliest transaction or deposit (or the first active snapshot if neither exists).
-        Covij = ρijσiσj; annual volatility = √(wᵀΣw) × √52. Sharpe = (E(Rp) − risk-free rate) / annual volatility.
-        Portfolio beta = Σ wiβi.
-      </p>
       {metrics.notes.map((note) => (
         <p className="portfolio-correlation-note" key={note}>{note}</p>
       ))}
@@ -382,10 +1012,16 @@ export function PortfolioCorrelation({
   holdings,
   portfolioReturnPercent,
   portfolioInceptionDate,
+  portfolioHistory,
+  deposits,
+  benchmarkHistory,
 }: {
   holdings: CorrelationHolding[];
   portfolioReturnPercent: number | null;
   portfolioInceptionDate: string | null;
+  portfolioHistory: PortfolioRiskSnapshot[];
+  deposits: PortfolioDeposit[];
+  benchmarkHistory: BenchmarkObservation[];
 }) {
   const [retryCount, setRetryCount] = useState(0);
   const [state, setState] = useState<ComponentState>({ status: 'idle' });
@@ -405,6 +1041,10 @@ export function PortfolioCorrelation({
   const tickers = activeAssets.map((holding) => holding.ticker);
   const tickerCount = tickers.length;
   const tickersKey = tickers.join('\n');
+  const realizedRisk = useMemo(
+    () => calculateRealizedRisk(portfolioHistory, deposits, benchmarkHistory, portfolioInceptionDate),
+    [benchmarkHistory, deposits, portfolioHistory, portfolioInceptionDate],
+  );
   const handleAnnualReturnChange = (ticker: string, value: string) => {
     setAnnualReturnDrafts((drafts) => ({ ...drafts, [ticker]: value }));
     if (value.trim() === '') return;
@@ -423,10 +1063,18 @@ export function PortfolioCorrelation({
       return nextDrafts;
     });
   };
+  const handleResetExpectedReturns = () => {
+    setAnnualReturnOverrides({});
+    setAnnualReturnDrafts({});
+  };
   const pairByTickers = new Map(
     (state.status === 'success' ? state.data.pairs : [])
       .map((pair) => [pairKey(pair.tickerA, pair.tickerB), pair] as const),
   );
+  const valueRiskMetrics = state.status === 'success' ? state.data.portfolioMetrics : null;
+  const valueRiskExpectedReturn = valueRiskMetrics
+    ? calculateExpectedAnnualReturn(valueRiskMetrics, annualReturnOverrides)
+    : null;
 
   useEffect(() => {
     if (tickerCount < 1) {
@@ -528,14 +1176,17 @@ export function PortfolioCorrelation({
         <>
           <PortfolioAnalytics
             metrics={state.data.portfolioMetrics}
+            correlations={state.data.pairs}
             windowStart={state.data.windowStart}
             windowEnd={state.data.windowEnd}
             portfolioReturnPercent={portfolioReturnPercent}
             portfolioInceptionDate={portfolioInceptionDate}
+            realizedRisk={realizedRisk}
             annualReturnOverrides={annualReturnOverrides}
             annualReturnDrafts={annualReturnDrafts}
             onAnnualReturnChange={handleAnnualReturnChange}
             onAnnualReturnBlur={handleAnnualReturnBlur}
+            onResetExpectedReturns={handleResetExpectedReturns}
           />
           {tickerCount < 2 ? (
             <p className="portfolio-correlation-message">
@@ -616,6 +1267,14 @@ export function PortfolioCorrelation({
           ))}
         </>
       ) : null}
+      <div className="portfolio-value-risk">
+        <h3>Portfolio Value Risk</h3>
+        <PortfolioValueRisk
+          expectedAnnualReturn={valueRiskExpectedReturn}
+          expectedAnnualVolatility={valueRiskMetrics?.expectedAnnualVolatility ?? null}
+          status={state.status}
+        />
+      </div>
     </section>
   );
 }

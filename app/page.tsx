@@ -1479,6 +1479,9 @@ const removePosition = async (ticker: string) => {
           holdings={correlationHoldings}
           portfolioReturnPercent={totalReturnPercent}
           portfolioInceptionDate={portfolioInceptionDate}
+          portfolioHistory={portfolioHistory}
+          deposits={deposits}
+          benchmarkHistory={benchmarkHistory}
         />
         {portfolio.holdings.length === 0 ? (
           <section className="panel risk-empty-state">

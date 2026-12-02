@@ -1,0 +1,107 @@
+Attached Element Context from Integrated Browser
+
+Element: small
+
+URL: http://localhost:3000/
+
+HTML Path: div.app-shell.grid.grid-cols-1.lg:grid-cols-[230px_minmax(0,1fr)] > main.main.min-w-0.p-4.md:p-8 > div.risk-page > section.panel.portfolio-correlation > div.portfolio-value-risk > div.portfolio-value-risk-content > div.portfolio-value-risk-summaries > div.portfolio-analytics-metric.portfolio-value-risk-summary > small
+
+Outer HTML:
+```html
+<small>Average worst-5% ending value: $718.72 · −$281.28 from $1,000</small>
+```
+
+Dimensions:
+- top: 207px
+- left: 606px
+- width: 263px
+- height: 30px
+
+CSS:
+```css
+*, ::before, ::after { --tw-border-spacing-x: 0;
+  --tw-border-spacing-y: 0;
+  --tw-translate-x: 0;
+  --tw-translate-y: 0;
+  --tw-rotate: 0;
+  --tw-skew-x: 0;
+  --tw-skew-y: 0;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
+  --tw-pan-x:  ;
+  --tw-pan-y:  ;
+  --tw-pinch-zoom:  ;
+  --tw-scroll-snap-strictness: proximity;
+  --tw-gradient-from-position:  ;
+  --tw-gradient-via-position:  ;
+  --tw-gradient-to-position:  ;
+  --tw-ordinal:  ;
+  --tw-slashed-zero:  ;
+  --tw-numeric-figure:  ;
+  --tw-numeric-spacing:  ;
+  --tw-numeric-fraction:  ;
+  --tw-ring-inset:  ;
+  --tw-ring-offset-width: 0px;
+  --tw-ring-offset-color: #fff;
+  --tw-ring-color: rgb(59 130 246 / 0.5);
+  --tw-ring-offset-shadow: 0 0 #0000;
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-shadow: 0 0 #0000;
+  --tw-shadow-colored: 0 0 #0000;
+  --tw-blur:  ;
+  --tw-brightness:  ;
+  --tw-contrast:  ;
+  --tw-grayscale:  ;
+  --tw-hue-rotate:  ;
+  --tw-invert:  ;
+  --tw-saturate:  ;
+  --tw-sepia:  ;
+  --tw-drop-shadow:  ;
+  --tw-backdrop-blur:  ;
+  --tw-backdrop-brightness:  ;
+  --tw-backdrop-contrast:  ;
+  --tw-backdrop-grayscale:  ;
+  --tw-backdrop-hue-rotate:  ;
+  --tw-backdrop-invert:  ;
+  --tw-backdrop-opacity:  ;
+  --tw-backdrop-saturate:  ;
+  --tw-backdrop-sepia:  ;
+  --tw-contain-size:  ;
+  --tw-contain-layout:  ;
+  --tw-contain-paint:  ;
+  --tw-contain-style:  ; }
+*, ::before, ::after { box-sizing: border-box; /* 1 */
+  border-width: 0; /* 2 */
+  border-style: solid; /* 2 */
+  border-color: #e5e7eb; /* 2 */ }
+* { box-sizing:border-box }
+small { font-size: 80%; }
+.portfolio-analytics-metric span, .portfolio-analytics-metric small { color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5; }
+
+/* Pseudo-elements */
+::before, ::after { --tw-content: ''; }
+
+/* Inherited */
+body { color:var(--text); font-family:'DM Sans',sans-serif; font-size:14px; font-weight:600 }
+html, :host { line-height: 1.5; tab-size: 4 }
+
+/* Resolved values */
+border: 0px solid rgb(229, 231, 235);
+box-sizing: border-box;
+color: rgb(143, 153, 170);
+display: block;
+font-family: "DM Sans", sans-serif;
+font-feature-settings: normal;
+font-size: 10px;
+font-weight: 600;
+height: 30px;
+line-height: 15px;
+tab-size: 4;
+width: 262.672px;
+
+/* CSS variables */
+--muted: #8f99aa;
+--text: #edf0f7;
+```
